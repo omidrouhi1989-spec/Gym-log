@@ -91,6 +91,7 @@ const PROGRAM = __PROGRAM__;
 const CARDIO = {id:'cardio',name:'Cardio',focus:'Cardio day',ex:[]};
 const DAYS = [...PROGRAM, CARDIO];
 const KEY='gymlog.v1';
+const PUSH_URL=''; // rest-alert service (Cloudflare Worker), set after deploy
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -203,7 +204,7 @@ function drawChart(){
   g.fillStyle='#8b93a5';g.font='11px system-ui';g.textAlign='center';const step=Math.ceil(n/5);pts.forEach((p,i)=>{if(i%step===0||i===n-1)g.fillText(new Date(p.t).toLocaleDateString(undefined,{day:'numeric',month:'short'}),xs(i),H-6)});
 }
 function renderSettings(){
-  return '<header><h1>Settings</h1></header><main><div class="card"><label style="margin-top:0">Rest between sets (seconds)</label><div class="row"><button class="btn sec" style="width:70px" data-rest="-15">−15</button><input id="restIn" inputmode="numeric" style="text-align:center;font-size:20px" value="'+db.settings.rest+'"><button class="btn sec" style="width:70px" data-rest="15">+15</button></div><label>Sound when rest ends</label><select id="soundSel"><option value="1"'+(db.settings.sound!==false?' selected':'')+'>On</option><option value="0"'+(db.settings.sound===false?' selected':'')+'>Off</option></select></div>'+
+  return '<header><h1>Settings</h1></header><main><div class="card"><label style="margin-top:0">Rest between sets (seconds)</label><div class="row"><button class="btn sec" style="width:70px" data-rest="-15">−15</button><input id="restIn" inputmode="numeric" style="text-align:center;font-size:20px" value="'+db.settings.rest+'"><button class="btn sec" style="width:70px" data-rest="15">+15</button></div><label>Sound when rest ends</label><select id="soundSel"><option value="1"'+(db.settings.sound!==false?' selected':'')+'>On</option><option value="0"'+(db.settings.sound===false?' selected':'')+'>Off</option></select></div>'+pushCard()+
   '<div class="card"><b>Your data</b><div class="mut sm" style="margin:6px 0 12px">Saved on this phone. Make a backup now and then, and copy it to your laptop.</div><button class="btn sec" id="expJson">Save backup file</button><div style="height:8px"></div><button class="btn sec" id="expCsv">Export to Excel (CSV)</button><div style="height:8px"></div><button class="btn sec" id="impBtn">Restore from backup</button><input type="file" id="impFile" accept=".json,application/json" style="display:none"></div>'+
   '<div class="card sm mut">Gym Log v1 · '+PROGRAM.reduce((a,d)=>a+d.ex.length,0)+' exercises · program from 16 Dec 2026<br>Tip: in Safari tap Share → Add to Home Screen.</div></main>';
 }
@@ -219,7 +220,7 @@ function startDay(){
 function finish(){
   const a=db.active;a.end=Date.now();
   if(a.dayId==='cardio'&&!a.cardio.min)a.cardio.min=Math.round((a.end-a.start)/60000);
-  db.sessions.push(a);db.active=null;save();stopRest();unwake();
+  db.sessions.push(a);db.active=null;save();stopRest(true);unwake();
   openHist=a.id;view='history';render();window.scrollTo(0,0);
   alertSummary(a);
 }
@@ -229,11 +230,11 @@ function alertSummary(a){const d=DAYS.find(x=>x.id===a.dayId);const c=document.c
 let rest=null; // {end,total,label}
 function startRest(label){
   const total=+db.settings.rest||90;rest={end:Date.now()+total*1000,total,label,fired:false};
-  $('#restNext').textContent=label||'';$('#rest').classList.add('show');unlockAudio();tick();
+  $('#restNext').textContent=label||'';$('#rest').classList.add('show');unlockAudio();pushSchedule();tick();
 }
-function stopRest(){rest=null;$('#rest').classList.remove('show');$('#restNum').classList.remove('end')}
-function adjRest(d){if(!rest)return;rest.end+=d*1000;rest.total=Math.max(5,rest.total+d);rest.fired=false;$('#restNum').classList.remove('end');tick()}
-$('#restMinus').onclick=()=>adjRest(-15);$('#restPlus').onclick=()=>adjRest(15);$('#restSkip').onclick=stopRest;
+function stopRest(cancel){if(cancel)pushCancel();rest=null;$('#rest').classList.remove('show');$('#restNum').classList.remove('end')}
+function adjRest(d){if(!rest)return;rest.end+=d*1000;rest.total=Math.max(5,rest.total+d);rest.fired=false;$('#restNum').classList.remove('end');pushSchedule();tick()}
+$('#restMinus').onclick=()=>adjRest(-15);$('#restPlus').onclick=()=>adjRest(15);$('#restSkip').onclick=()=>stopRest(true);
 
 let actx=null;
 function unlockAudio(){try{if(!actx)actx=new (window.AudioContext||window.webkitAudioContext)();if(actx.state==='suspended')actx.resume()}catch(e){}}
@@ -261,7 +262,7 @@ document.addEventListener('click',e=>{
   if(t.dataset.day){dayId=t.dataset.day;render();window.scrollTo(0,0);return}
   if(t.id==='startDay')return startDay();
   if(t.id==='finish'){if(confirm('Finish and save this workout?'))finish();return}
-  if(t.id==='discard'){if(confirm('Discard this workout? Nothing will be saved.')){db.active=null;save();stopRest();unwake();render()}return}
+  if(t.id==='discard'){if(confirm('Discard this workout? Nothing will be saved.')){db.active=null;save();stopRest(true);unwake();render()}return}
   if(t.dataset.chk){
     const en=db.active.entries[t.dataset.chk],i=+t.dataset.i,s=en.sets[i],ex=exById(t.dataset.chk);
     s.done=!s.done;
@@ -278,6 +279,8 @@ document.addEventListener('click',e=>{
   if(t.id==='expJson')return download('gymlog-backup-'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify(db,null,1),'application/json');
   if(t.id==='expCsv')return download('gymlog-'+new Date().toISOString().slice(0,10)+'.csv',toCsv(),'text/csv');
   if(t.id==='impBtn')return $('#impFile').click();
+  if(t.id==='pushOn')return pushEnable();
+  if(t.id==='pushTest')return pushPost('/test').then(r=>alert(r&&r.ok?'Sent. Lock your phone now, the alert arrives in about 3 seconds.':'Could not reach the alert service.'));
 });
 document.addEventListener('input',e=>{
   const t=e.target;if(!db.active)return;
@@ -290,6 +293,7 @@ document.addEventListener('change',e=>{
   if(t.id==='progSel'){progEx=t.value;render()}
   if(t.id==='restIn'){db.settings.rest=Math.max(5,parseInt(t.value)||90);save();render()}
   if(t.id==='soundSel'){db.settings.sound=t.value==='1';save()}
+  if(t.id==='earlySel'){db.settings.early=+t.value;save()}
   if(t.id==='impFile'&&t.files[0]){t.files[0].text().then(txt=>{try{const d=JSON.parse(txt);if(!Array.isArray(d.sessions))throw 0;if(confirm('Replace data on this phone with this backup ('+d.sessions.length+' workouts)?')){db=Object.assign({sessions:[],active:null,settings:{rest:90}},d);save();render()}}catch(err){alert('That file is not a Gym Log backup.')}})}
 });
 function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)}
@@ -305,6 +309,33 @@ function toCsv(){
 ['gesturestart','gesturechange','gestureend'].forEach(t=>document.addEventListener(t,e=>e.preventDefault(),{passive:false}));
 document.addEventListener('touchmove',e=>{if(e.touches.length>1||(e.scale&&e.scale!==1))e.preventDefault()},{passive:false});
 let lastTouch=0;document.addEventListener('touchend',e=>{const now=Date.now();if(now-lastTouch<350&&!e.target.closest('input,textarea,select')){e.preventDefault();const b=e.target.closest('button');if(b)b.click()}lastTouch=now},{passive:false});
+// ---------- lock-screen alert (Web Push) ----------
+let pushSub=null;
+async function getSub(){try{if(!('serviceWorker' in navigator)||!('PushManager' in window))return null;const r=await navigator.serviceWorker.ready;return await r.pushManager.getSubscription()}catch(e){return null}}
+async function pushPost(path,extra){if(!PUSH_URL)return null;pushSub=pushSub||await getSub();if(!pushSub)return null;try{return await (await fetch(PUSH_URL+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sub:pushSub.toJSON(),...extra})})).json()}catch(e){return null}}
+function pushSchedule(){if(rest&&db.settings.push)pushPost('/schedule',{at:rest.end-(db.settings.early??5)*1000})}
+function pushCancel(){if(db.settings.push)pushPost('/cancel')}
+function pushCard(){
+  const early=db.settings.early??5;
+  let h='<div class="card"><b>Lock-screen alert</b><div class="mut sm" style="margin:6px 0 12px">Get a notification when rest is over, even with the screen locked.</div>';
+  if(!PUSH_URL)return h+'<div class="mut sm">Coming soon: the alert service is being set up.</div></div>';
+  if(!('PushManager' in window))return h+'<div class="mut sm">Open the app from your Home Screen icon (Safari → Share → Add to Home Screen) to turn this on.</div></div>';
+  if(db.settings.push&&Notification.permission==='granted')h+='<div style="color:var(--ok);font-weight:600;margin-bottom:10px">✓ On</div><button class="btn sec" id="pushTest">Send a test alert</button>';
+  else h+='<button class="btn" id="pushOn">Turn on lock-screen alerts</button>';
+  h+='<label>Alert early by</label><select id="earlySel">'+[0,5,10,15].map(v=>'<option value="'+v+'"'+(v===early?' selected':'')+'>'+(v?v+' seconds':'Exactly at zero')+'</option>').join('')+'</select>';
+  return h+'</div>';
+}
+async function pushEnable(){
+  try{
+    const perm=await Notification.requestPermission();
+    if(perm!=='granted'){alert('Notifications are blocked. Turn them on in iPhone Settings → Notifications → Gym Log.');return}
+    const {key}=await (await fetch(PUSH_URL+'/key')).json();
+    const r=await navigator.serviceWorker.ready;
+    const raw=Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+    pushSub=await r.pushManager.getSubscription()||await r.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:raw});
+    db.settings.push=true;save();render();
+  }catch(e){alert('Could not turn on alerts: '+e.message)}
+}
 if(db.active)wake();
 render();
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js');
