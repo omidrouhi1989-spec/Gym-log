@@ -91,7 +91,7 @@ const PROGRAM = [{"id": "day1", "name": "Day 1", "focus": "Back and biceps", "ex
 const CARDIO = {id:'cardio',name:'Cardio',focus:'Cardio day',ex:[]};
 const DAYS = [...PROGRAM, CARDIO];
 const KEY='gymlog.v1';
-const PUSH_URL=''; // rest-alert service (Cloudflare Worker), set after deploy
+const PUSH_URL='https://gym-log-push.omid-rouhi1989.workers.dev'; // rest-alert service (Cloudflare Worker), set after deploy
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
