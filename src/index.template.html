@@ -101,7 +101,7 @@ function load(){try{const d=JSON.parse(localStorage.getItem(KEY));if(d)return Ob
 function save(){localStorage.setItem(KEY,JSON.stringify(db))}
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
 
-let view='workout', dayId=(db.active&&db.active.dayId)||'day1', openHist=null, progEx=null;
+let view='workout', dayId=(db.active&&db.active.dayId)||'day1', openHist=null, progEx=null, editCopy=null;
 
 // ---------- helpers ----------
 const fmt=sec=>{sec=Math.max(0,Math.round(sec));const h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),s=sec%60;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s).padStart(2,'0')};
@@ -172,17 +172,35 @@ function renderHistory(){
   if(!db.sessions.length)return h+'<div class="empty">No workouts yet.<br>Finish your first one and it shows up here.</div></main>';
   h+=db.sessions.slice().reverse().map(s=>{
     const d=DAYS.find(x=>x.id===s.dayId)||{name:s.dayId,focus:''};
+    if(editCopy&&editCopy.id===s.id)return renderEditor(editCopy,d);
     let c='<div class="card" data-hist="'+s.id+'"><div class="hist"><div><b>'+esc(d.name)+'</b> <span class="mut sm">'+esc(d.focus)+'</span><div class="mut sm">'+dstr(s.start)+' '+new Date(s.start).getFullYear()+' · '+tstr(s.start)+'–'+tstr(s.end)+' ('+fmt((s.end-s.start)/1000)+')'+'</div></div><span class="pill">'+esc(sessionSummary(s))+'</span></div>';
     if(openHist===s.id){
       c+='<div class="detail">';
       if(s.dayId==='cardio')c+='<div>'+esc(s.cardio&&s.cardio.note||'')+'</div>';
       else for(const k in s.entries){const e=s.entries[k],ex=exById(k);const done=e.sets.filter(x=>x.done);if(!done.length&&!e.note)continue;
         c+='<div><b>'+esc(ex?ex.name:k)+'</b>: '+done.map(x=>(x.kg||0)+'kg×'+(x.reps||0)).join(', ')+(e.note?' <span class="last">“'+esc(e.note)+'”</span>':'')+'</div>'}
-      c+='<div style="height:8px"></div><button class="pill" data-del="'+s.id+'">Delete this workout</button></div>';
+      c+='<div style="height:10px"></div><div class="row"><button class="pill" style="background:var(--acc);color:#fff" data-edit="'+s.id+'">✎ Edit</button><button class="pill" data-del="'+s.id+'">Delete this workout</button></div></div>';
     }
     return c+'</div>';
   }).join('');
   return h+'</main>';
+}
+function localDT(t){const d=new Date(t);d.setMinutes(d.getMinutes()-d.getTimezoneOffset());return d.toISOString().slice(0,16)}
+function renderEditor(s,d){
+  let h='<div class="card" style="border:1px solid var(--acc)"><b>Edit '+esc(d.name)+'</b> <span class="mut sm">'+esc(d.focus)+'</span>';
+  h+='<div class="row" style="gap:10px"><div style="flex:2"><label>Started</label><input type="datetime-local" id="editStart" value="'+localDT(s.start)+'"></div><div style="flex:1"><label>Minutes</label><input inputmode="numeric" id="editDur" value="'+Math.round((s.end-s.start)/60000)+'"></div></div>';
+  if(s.dayId==='cardio'){const c=s.cardio||(s.cardio={});
+    h+='<label>Activity</label><input data-ecardio="type" value="'+esc(c.type)+'"><label>Minutes of cardio</label><input inputmode="numeric" data-ecardio="min" value="'+esc(c.min)+'"><label>Distance (km)</label><input inputmode="decimal" data-ecardio="km" value="'+esc(c.km)+'"><label>Comment</label><textarea data-ecardio="note" rows="2">'+esc(c.note)+'</textarea>';
+  }else{
+    const day=DAYS.find(x=>x.id===s.dayId);
+    for(const ex of (day?day.ex:[])){
+      const en=s.entries[ex.id]||(s.entries[ex.id]={sets:[],note:''});
+      h+='<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:12px"><div class="exname" style="font-size:15px">'+esc(ex.name)+'</div><div class="sets" style="grid-template-columns:34px 1fr 1fr 46px"><div class="hd">Set</div><div class="hd">kg</div><div class="hd">'+(ex.unit==='sec'?'sec':'reps')+'</div><div></div>';
+      en.sets.forEach((x,i)=>{h+='<div class="n">'+(i+1)+'</div><input inputmode="decimal" data-eex="'+ex.id+'" data-ei="'+i+'" data-ef="kg" value="'+esc(x.kg)+'"><input inputmode="numeric" data-eex="'+ex.id+'" data-ei="'+i+'" data-ef="reps" value="'+esc(x.reps)+'"><button class="chk" data-edel="'+ex.id+'|'+i+'">✕</button>'});
+      h+='</div><button class="pill" style="margin-top:8px" data-eadd="'+ex.id+'">+ Add set</button><textarea class="note" rows="1" data-enote="'+ex.id+'" placeholder="Comment">'+esc(en.note)+'</textarea></div>';
+    }
+  }
+  return h+'<div style="height:14px"></div><button class="btn ok" id="editSave">Save changes</button><div style="height:8px"></div><button class="btn sec" id="editCancel">Cancel</button></div>';
 }
 function renderProgress(){
   const opts=PROGRAM.map(d=>'<optgroup label="'+esc(d.name+' · '+d.focus)+'">'+d.ex.map(e=>'<option value="'+e.id+'"'+(e.id===progEx?' selected':'')+'>'+esc(e.name)+'</option>').join('')+'</optgroup>').join('');
@@ -263,7 +281,7 @@ document.addEventListener('click',e=>{
   if(t.id==='startDay')return startDay();
   if(t.id==='finish'){if(confirm('Finish and save this workout?'))finish();return}
   if(t.id==='discard'){if(confirm('Discard this workout? Nothing will be saved.')){db.active=null;save();stopRest(true);unwake();render()}return}
-  if(t.dataset.chk){
+  if(t.dataset.chk&&db.active){
     const en=db.active.entries[t.dataset.chk],i=+t.dataset.i,s=en.sets[i],ex=exById(t.dataset.chk);
     s.done=!s.done;
     if(s.done){const l=lastFor(t.dataset.chk);if(s.kg===''&&l&&l.sets[i])s.kg=l.sets[i].kg;if(s.reps==='')s.reps=(l&&l.sets[i]&&l.sets[i].reps)||ex.reps}
@@ -274,6 +292,15 @@ document.addEventListener('click',e=>{
     return;
   }
   if(t.dataset.del){if(confirm('Delete this workout?')){db.sessions=db.sessions.filter(s=>s.id!==t.dataset.del);save();render()}return}
+  if(t.dataset.edit){const s=db.sessions.find(x=>x.id===t.dataset.edit);editCopy=JSON.parse(JSON.stringify(s));for(const k in editCopy.entries)editCopy.entries[k].sets=editCopy.entries[k].sets.filter(x=>x.done);render();return}
+  if(t.dataset.eadd){const sets=editCopy.entries[t.dataset.eadd].sets,prev=sets[sets.length-1];sets.push({kg:prev?prev.kg:'',reps:prev?prev.reps:(exById(t.dataset.eadd)||{}).reps||'',done:true});keepScroll();return}
+  if(t.dataset.edel){const [k,i]=t.dataset.edel.split('|');editCopy.entries[k].sets.splice(+i,1);keepScroll();return}
+  if(t.id==='editCancel'){editCopy=null;keepScroll();return}
+  if(t.id==='editSave'){
+    const st=new Date($('#editStart').value).getTime(),dur=parseInt($('#editDur').value);
+    if(!isNaN(st))editCopy.start=st;editCopy.end=editCopy.start+(isNaN(dur)?editCopy.end-editCopy.start:Math.max(0,dur)*60000);
+    for(const k in editCopy.entries)editCopy.entries[k].sets=editCopy.entries[k].sets.filter(x=>x.kg!==''||x.reps!=='').map(x=>({...x,done:true}));
+    db.sessions=db.sessions.map(x=>x.id===editCopy.id?editCopy:x).sort((a,b)=>a.start-b.start);openHist=editCopy.id;editCopy=null;save();keepScroll();return}
   if(t.dataset.hist){openHist=openHist===t.dataset.hist?null:t.dataset.hist;render();return}
   if(t.dataset.rest){db.settings.rest=Math.max(15,(+db.settings.rest||90)+ +t.dataset.rest);save();render();return}
   if(t.id==='expJson')return download('gymlog-backup-'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify(db,null,1),'application/json');
@@ -282,8 +309,13 @@ document.addEventListener('click',e=>{
   if(t.id==='pushOn')return pushEnable();
   if(t.id==='pushTest')return pushPost('/test').then(r=>alert(r&&r.ok?'Sent. Lock your phone now, the alert arrives in about 3 seconds.':'Could not reach the alert service.'));
 });
+function keepScroll(){const y=window.scrollY;render();window.scrollTo(0,y)}
 document.addEventListener('input',e=>{
-  const t=e.target;if(!db.active)return;
+  const t=e.target;
+  if(editCopy){if(t.dataset.eex){editCopy.entries[t.dataset.eex].sets[+t.dataset.ei][t.dataset.ef]=t.value.replace(',','.');return}
+    if(t.dataset.enote){editCopy.entries[t.dataset.enote].note=t.value;return}
+    if(t.dataset.ecardio){editCopy.cardio[t.dataset.ecardio]=t.value;return}}
+  if(!db.active)return;
   if(t.dataset.ex){db.active.entries[t.dataset.ex].sets[+t.dataset.i][t.dataset.f]=t.value.replace(',','.');save()}
   else if(t.dataset.note){db.active.entries[t.dataset.note].note=t.value;save()}
   else if(t.dataset.cardio){db.active.cardio[t.dataset.cardio]=t.value;save()}
