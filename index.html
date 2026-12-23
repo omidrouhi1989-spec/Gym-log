@@ -98,7 +98,7 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 // ---------- storage ----------
 let db=load();
 function load(){try{const d=JSON.parse(localStorage.getItem(KEY));if(d)return Object.assign({sessions:[],active:null,settings:{rest:90}},d)}catch(e){}return {sessions:[],active:null,settings:{rest:90}}}
-function save(){localStorage.setItem(KEY,JSON.stringify(db))}
+function save(){localStorage.setItem(KEY,JSON.stringify(db));syncSoon()}
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
 
 let view='workout', dayId=(db.active&&db.active.dayId)||'day1', openHist=null, progEx=null, editCopy=null;
@@ -223,7 +223,7 @@ function drawChart(){
 }
 function renderSettings(){
   return '<header><h1>Settings</h1></header><main><div class="card"><label style="margin-top:0">Rest between sets (seconds)</label><div class="row"><button class="btn sec" style="width:70px" data-rest="-15">−15</button><input id="restIn" inputmode="numeric" style="text-align:center;font-size:20px" value="'+db.settings.rest+'"><button class="btn sec" style="width:70px" data-rest="15">+15</button></div><label>Sound when rest ends</label><select id="soundSel"><option value="1"'+(db.settings.sound!==false?' selected':'')+'>On</option><option value="0"'+(db.settings.sound===false?' selected':'')+'>Off</option></select></div>'+pushCard()+
-  '<div class="card"><b>Your data</b><div class="mut sm" style="margin:6px 0 12px">Saved on this phone. Make a backup now and then, and copy it to your laptop.</div><button class="btn sec" id="expJson">Save backup file</button><div style="height:8px"></div><button class="btn sec" id="expCsv">Export to Excel (CSV)</button><div style="height:8px"></div><button class="btn sec" id="impBtn">Restore from backup</button><input type="file" id="impFile" accept=".json,application/json" style="display:none"></div>'+
+  syncCard()+'<div class="card"><b>Your data</b><div class="mut sm" style="margin:6px 0 12px">Saved on this phone. Make a backup now and then, and copy it to your laptop.</div><button class="btn sec" id="expJson">Save backup file</button><div style="height:8px"></div><button class="btn sec" id="expCsv">Export to Excel (CSV)</button><div style="height:8px"></div><button class="btn sec" id="impBtn">Restore from backup</button><input type="file" id="impFile" accept=".json,application/json" style="display:none"></div>'+
   '<div class="card sm mut">Gym Log v1 · '+PROGRAM.reduce((a,d)=>a+d.ex.length,0)+' exercises · program from 16 Dec 2026<br>Tip: in Safari tap Share → Add to Home Screen.</div></main>';
 }
 
@@ -307,6 +307,8 @@ document.addEventListener('click',e=>{
   if(t.id==='expCsv')return download('gymlog-'+new Date().toISOString().slice(0,10)+'.csv',toCsv(),'text/csv');
   if(t.id==='impBtn')return $('#impFile').click();
   if(t.id==='pushOn')return pushEnable();
+  if(t.id==='syncCopy'){navigator.clipboard&&navigator.clipboard.writeText(syncKey()).then(()=>{t.textContent='Copied ✓'});return}
+  if(t.id==='syncNow'){syncPush(true);return}
   if(t.id==='pushTest')return pushPost('/test').then(r=>alert(r&&r.ok?'Sent. Lock your phone now, the alert arrives in about 3 seconds.':'Could not reach the alert service.'));
 });
 function keepScroll(){const y=window.scrollY;render();window.scrollTo(0,y)}
@@ -368,6 +370,33 @@ async function pushEnable(){
     db.settings.push=true;save();render();
   }catch(e){alert('Could not turn on alerts: '+e.message)}
 }
+// ---------- online sync (backup to the alert service; Claude can read it with the code) ----------
+const SKEY='gymlog.sync';
+const syncKey=()=>localStorage.getItem(SKEY)||'';
+let syncTimer=null,syncState={at:+localStorage.getItem(SKEY+'.at')||0,err:''};
+function syncSoon(){clearTimeout(syncTimer);syncTimer=setTimeout(syncPush,3000)}
+async function syncPush(manual){
+  if(!PUSH_URL||!navigator.onLine)return;
+  try{
+    if(!syncKey()){const r=await (await fetch(PUSH_URL+'/sync/register',{method:'POST'})).json();if(!r.key)throw new Error('register failed');localStorage.setItem(SKEY,r.key)}
+    const res=await fetch(PUSH_URL+'/sync',{method:'PUT',headers:{'Content-Type':'application/json',Authorization:'Bearer '+syncKey()},body:JSON.stringify({app:'gymlog',v:1,savedAt:Date.now(),sessions:db.sessions,active:db.active,settings:db.settings,food:db.food||null})});
+    if(!res.ok)throw new Error('HTTP '+res.status);
+    syncState={at:Date.now(),err:''};localStorage.setItem(SKEY+'.at',syncState.at);
+  }catch(e){syncState.err=e.message}
+  if(view==='settings'&&!editCopy&&!/INPUT|SELECT|TEXTAREA/.test((document.activeElement||{}).tagName))render();
+}
+function syncCard(){
+  if(!PUSH_URL)return '';
+  const k=syncKey();
+  let h='<div class="card"><b>Online sync</b><div class="mut sm" style="margin:6px 0 10px">Your workouts are saved online automatically after every change, so Claude can read them. Only someone with your connection code can see them.</div>';
+  h+='<div class="sm" style="margin-bottom:10px">'+(syncState.err?'<span style="color:#ff7a85">Last sync failed ('+esc(syncState.err)+'). It will retry.</span>':syncState.at?'<span style="color:var(--ok)">✓ Synced '+dstr(syncState.at)+' '+tstr(syncState.at)+'</span>':'<span class="mut">Not synced yet</span>')+'</div>';
+  if(k)h+='<label style="margin-top:0">Connection code (give this to Claude once)</label><input readonly value="'+esc(k)+'" onclick="this.select()" style="font-size:13px;font-family:ui-monospace,monospace"><div style="height:8px"></div><div class="row"><button class="btn sec" id="syncCopy">Copy code</button><button class="btn sec" id="syncNow">Sync now</button></div>';
+  else h+='<button class="btn sec" id="syncNow">Sync now</button>';
+  return h+'</div>';
+}
+window.addEventListener('online',()=>syncPush());
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncPush()});
+syncPush();
 if(db.active)wake();
 render();
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js');

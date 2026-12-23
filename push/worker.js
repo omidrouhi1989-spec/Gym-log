@@ -3,12 +3,13 @@
 const APP_URL = 'https://omidrouhi1989-spec.github.io/Gym-log/';
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Methods': 'GET,POST,PUT,OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json', ...CORS } });
 const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const enc = s => new TextEncoder().encode(s);
+const sha = async s => b64u(await crypto.subtle.digest('SHA-256', enc(s)));
 
 export default {
   async fetch(req, env) {
@@ -25,6 +26,7 @@ export class Timers {
     const path = new URL(req.url).pathname;
     try {
       if (path === '/key') return json({ key: (await this.vapid()).pub });
+      if (path.startsWith('/sync')) return await this.sync(req, path);
       if (req.method !== 'POST') return json({ ok: true, service: 'gym-log-push' });
       const body = await req.json();
       const endpoint = body.sub && body.sub.endpoint;
@@ -44,6 +46,31 @@ export class Timers {
     } catch (e) {
       return json({ error: String(e) }, 500);
     }
+  }
+
+  // Online backup of the app's data. Each device registers once and gets a random key;
+  // only someone holding that key can read or write its data.
+  async sync(req, path) {
+    if (path === '/sync/register' && req.method === 'POST') {
+      const key = b64u(crypto.getRandomValues(new Uint8Array(24)));
+      await this.s.put('sync:' + await sha(key), { updated: 0, data: null });
+      return json({ key });
+    }
+    if (path !== '/sync') return json({ error: 'not found' }, 404);
+    const auth = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+    if (auth.length < 20) return json({ error: 'missing key' }, 401);
+    const id = 'sync:' + await sha(auth);
+    const rec = await this.s.get(id);
+    if (!rec) return json({ error: 'unknown key' }, 403);
+    if (req.method === 'GET') return json(rec);
+    if (req.method === 'PUT') {
+      const text = await req.text();
+      if (text.length > 1.5e6) return json({ error: 'too large' }, 413);
+      const data = JSON.parse(text);
+      await this.s.put(id, { updated: Date.now(), data });
+      return json({ ok: true, updated: Date.now() });
+    }
+    return json({ error: 'method not allowed' }, 405);
   }
 
   async arm(timers) {
